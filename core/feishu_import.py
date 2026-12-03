@@ -820,7 +820,9 @@ class FeishuXStatusSync:
 
     STATUS_MAP = {
         "已推送未回复": "sample_sent",
+        "已推送": "sample_sent",
         "已回复": "contacted",
+        "无法触达": "lost",
         "暂缓/私信关闭": "lost",
         "无法触达(私信关闭)": "lost",
         "暂缓": "lost",
@@ -1477,6 +1479,7 @@ class FeishuXStatusSync:
                 )
                 event_type = {
                     "已推送未回复": "sent",
+                    "已推送": "sent",
                     "已回复": "replied",
                 }.get(source_status)
                 if event_type:
