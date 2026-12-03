@@ -520,6 +520,65 @@ class AuthTests(unittest.TestCase):
                 self.assertEqual((status, payload["success"]), (200, True))
                 test.assert_called_once()
 
+    def test_admin_can_resend_only_a_labeled_test_email(self):
+        from cryptography.fernet import Fernet
+
+        admin = self.mail_admin()
+        rep = self.login("rep_test", "rep-secure-password")
+        test_company = self.db.insert_company({"name": "SMTP测试（自有邮箱）"})
+        test_lead = self.db.insert_lead({
+            "company_id": test_company, "contact_name": "测试收件人",
+            "email": "wmengmeng299@gmail.com",
+        })
+        from core.email_queue import EmailQueue
+        queue = EmailQueue(self.db)
+        queue.add(test_lead, "admin")
+        queue_id = queue.rows()[0]["id"]
+        queue.claim([queue_id])
+        queue.complete(
+            {"id": queue_id, "company_id": test_company, "lead_id": test_lead},
+            "旧测试", "旧正文", "sales@example.com", "previous-provider-id", "admin",
+        )
+        normal_company = self.db.insert_company({"name": "正常客户"})
+        normal_lead = self.db.insert_lead({
+            "company_id": normal_company, "contact_name": "Alex", "email": "normal@example.com",
+        })
+        queue.add(normal_lead, "admin")
+        normal_id = next(row["id"] for row in queue.rows() if row["lead_id"] == normal_lead)
+
+        self.assertEqual(self.request("POST", "/api/email-queue/test-resend", {
+            "id": queue_id, "subject": "再测", "body": "测试正文",
+            "confirmation": f"RESEND TEST {queue_id}",
+        }, rep)[0], 403)
+        self.assertEqual(self.request("POST", "/api/email-queue/test-resend", {
+            "id": normal_id, "subject": "再测", "body": "正文",
+            "confirmation": f"RESEND TEST {normal_id}",
+        }, admin)[0], 400)
+        self.assertEqual(self.request("POST", "/api/email-queue/test-resend", {
+            "id": queue_id, "subject": "再测", "body": "正文",
+            "confirmation": "wrong",
+        }, admin)[0], 400)
+
+        with patch.dict("os.environ", {"MAIL_CONFIG_KEY": Fernet.generate_key().decode()}), patch(
+            "web.server.send_mail_batch", return_value=["new-provider-id"]
+        ) as send:
+            queue.save_settings({
+                "provider": "smtp", "from_email": "sales@example.com",
+                "smtp_host": "smtp.example.com", "smtp_username": "sales@example.com",
+                "smtp_password": "test-password", "batch_limit": 1,
+            })
+            status, result, _ = self.request("POST", "/api/email-queue/test-resend", {
+                "id": queue_id, "subject": "Aibubu测试重发", "body": "这是一封测试邮件。",
+                "confirmation": f"RESEND TEST {queue_id}",
+            }, admin)
+        self.assertEqual((status, result["sent"], result["provider_message_id"]),
+                         (200, 1, "new-provider-id"))
+        self.assertEqual(send.call_count, 1)
+        history = queue.history()
+        self.assertEqual(len([row for row in history if row["email"] == "wmengmeng299@gmail.com"]), 2)
+        sent_test_row = next(row for row in queue.rows() if row["id"] == queue_id)
+        self.assertEqual(sent_test_row["status"], "sent")
+
     def test_daily_email_page_recipients_sender_selection_and_independent_history(self):
         from cryptography.fernet import Fernet
         admin = self.mail_admin()
