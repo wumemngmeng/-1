@@ -783,6 +783,34 @@ class EmailQueue:
             conn.close()
         return batch
 
+    def claim_test_resend(self, queue_id, owner=None):
+        """Claim one previously sent, clearly labeled test recipient for an admin resend."""
+        rows = {row["id"]: row for row in self.rows(owner)}
+        row = rows.get(queue_id)
+        if not row:
+            raise ValueError("测试收件人不存在或无权访问")
+        label = f'{row.get("company_name", "")} {row.get("contact_name", "")}'.casefold()
+        if not any(marker in label for marker in ("测试", "test")):
+            raise ValueError("仅允许对明确标记为测试的联系人重发")
+        if row["status"] != "sent":
+            raise ValueError("测试联系人当前不是已发送状态")
+        batch = str(uuid.uuid4())
+        conn = self.connection()
+        try:
+            changed = conn.execute(
+                """UPDATE mail_queue SET status='sending',batch_id=?,updated_at=CURRENT_TIMESTAMP
+                WHERE id=? AND status='sent'
+                AND EXISTS (SELECT 1 FROM mail_queue_sends WHERE queue_id=?)""",
+                (batch, queue_id, queue_id),
+            ).rowcount
+            if changed != 1:
+                conn.rollback()
+                raise ValueError("测试联系人状态已变化，已阻止重复发送")
+            conn.commit()
+        finally:
+            conn.close()
+        return batch, row
+
     def recover_unsent(self, queue_id, owner=None):
         row = self.select([queue_id], owner)[0]
         if row["status"] != "sending":
