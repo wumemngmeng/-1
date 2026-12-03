@@ -4798,6 +4798,46 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
                         skipped.append({"lead_id": value, "reason": str(error)})
                 self.send_json({"success": True, "added": added, "skipped": skipped})
                 return
+            if path == "/api/email-queue/test-resend":
+                if user.get("role") != "admin":
+                    self.send_json({"success": False, "error": "仅管理员可重发测试邮件"}, status=403)
+                    return
+                queue_id = int(data.get("id"))
+                if data.get("confirmation") != f"RESEND TEST {queue_id}":
+                    raise ValueError("测试邮件重发确认不匹配")
+                subject = str(data.get("subject") or "").strip()
+                body = str(data.get("body") or "").strip()
+                if not subject or not body or len(subject) > 300 or len(body) > 50000:
+                    raise ValueError("请填写测试邮件标题和正文")
+                sender_id = int(data.get("sender_id", 1))
+                settings = queue.settings(private=True, sender_id=sender_id)
+                if not settings["configured"]:
+                    raise ValueError("邮件服务尚未配置，请联系管理员")
+                batch, row = queue.claim_test_resend(queue_id, owner)
+                message = {
+                    **row,
+                    "subject": render_email_template(subject, row),
+                    "body": render_email_template(body, row),
+                }
+                try:
+                    message_ids = send_mail_batch([message], settings=settings, batch_id=batch)
+                    if len(message_ids) != 1 or not message_ids[0]:
+                        raise RuntimeError("邮件服务返回结果不完整")
+                    queue.complete(
+                        row, message["subject"], message["body"],
+                        settings["from_email"], message_ids[0], actor,
+                    )
+                except Exception:
+                    self.send_json({
+                        "success": False,
+                        "error": "重发结果待核实，测试记录已锁定以防重复；请核对邮件服务器发送日志。",
+                    }, status=502)
+                    return
+                self.send_json({
+                    "success": True, "sent": 1, "queue_id": queue_id,
+                    "batch_id": batch, "provider_message_id": message_ids[0],
+                })
+                return
             if path == "/api/email-queue/status":
                 queue.status(int(data["id"]), str(data.get("status")), owner)
                 self.send_json({"success": True})
