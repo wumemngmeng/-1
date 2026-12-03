@@ -797,13 +797,17 @@ class EmailQueue:
         batch = str(uuid.uuid4())
         conn = self.connection()
         try:
-            changed = conn.execute(
+            conn.execute(
                 """UPDATE mail_queue SET status='sending',batch_id=?,updated_at=CURRENT_TIMESTAMP
                 WHERE id=? AND status='sent'
                 AND EXISTS (SELECT 1 FROM mail_queue_sends WHERE queue_id=?)""",
                 (batch, queue_id, queue_id),
-            ).rowcount
-            if changed != 1:
+            )
+            claimed = conn.execute(
+                "SELECT count(*) AS total FROM mail_queue WHERE id=? AND status='sending' AND batch_id=?",
+                (queue_id, batch),
+            ).fetchone()["total"]
+            if claimed != 1:
                 conn.rollback()
                 raise ValueError("测试联系人状态已变化，已阻止重复发送")
             conn.commit()
