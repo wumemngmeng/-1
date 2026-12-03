@@ -580,6 +580,46 @@ class FeishuImportTests(unittest.TestCase):
         self.assertTrue(any("未知 X 推送状态" in item["reason"]
                             for item in conflicts["conflicts"]))
 
+    def test_x_sync_short_push_alias_records_sent_touch(self):
+        company_id, lead_id = self.make_x_lead()
+        sync = FeishuXStatusSync(self.db, environ={})
+        with patch.object(sync, "fetch_records", return_value=[
+            self.x_record(source_status="已推送")
+        ]):
+            result = sync.apply()
+        conn = get_connection(self.db.db_path)
+        self.assertEqual(result["created_outreach_records"], 1)
+        self.assertEqual(result["touch_events_created"], 1)
+        self.assertEqual(conn.execute(
+            "SELECT status FROM outreach_records WHERE lead_id=? AND channel='x_dm' ORDER BY id DESC LIMIT 1",
+            (lead_id,),
+        ).fetchone()["status"], "sample_sent")
+        self.assertEqual(conn.execute(
+            "SELECT event_type FROM touch_events WHERE company_id=? AND channel='x_dm'",
+            (company_id,),
+        ).fetchone()["event_type"], "sent")
+        conn.close()
+
+    def test_x_sync_unreachable_alias_maps_to_lost_without_touch(self):
+        company_id, lead_id = self.make_x_lead()
+        sync = FeishuXStatusSync(self.db, environ={})
+        with patch.object(sync, "fetch_records", return_value=[
+            self.x_record(source_status="无法触达")
+        ]):
+            result = sync.apply()
+        conn = get_connection(self.db.db_path)
+        self.assertEqual(result["created_outreach_records"], 1)
+        self.assertEqual(result["touch_events_created"], 0)
+        self.assertEqual(conn.execute(
+            "SELECT status FROM outreach_records WHERE lead_id=? AND channel='x_dm' ORDER BY id DESC LIMIT 1",
+            (lead_id,),
+        ).fetchone()["status"], "lost")
+        self.assertEqual(conn.execute(
+            "SELECT count(*) FROM touch_events WHERE company_id=? AND channel='x_dm'",
+            (company_id,),
+        ).fetchone()[0], 0)
+        conn.close()
+
     def test_x_sync_preserves_other_channel_advanced_stage_and_detects_company_mismatch(self):
         _, lead_id = self.make_x_lead(name="Unrelated Company")
         self.db.record_outreach({
