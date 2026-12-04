@@ -534,11 +534,18 @@ class AuthTests(unittest.TestCase):
         queue = EmailQueue(self.db)
         queue.add(test_lead, "admin")
         queue_id = queue.rows()[0]["id"]
-        queue.claim([queue_id])
         queue.complete(
             {"id": queue_id, "company_id": test_company, "lead_id": test_lead},
             "旧测试", "旧正文", "sales@example.com", "previous-provider-id", "admin",
         )
+        stale_batch = "known-stale-test-batch"
+        stale_conn = queue.connection()
+        stale_conn.execute(
+            "UPDATE mail_queue SET status='sending',batch_id=?,updated_at='2099-01-01 00:00:00' WHERE id=?",
+            (stale_batch, queue_id),
+        )
+        stale_conn.commit()
+        stale_conn.close()
         normal_company = self.db.insert_company({"name": "正常客户"})
         normal_lead = self.db.insert_lead({
             "company_id": normal_company, "contact_name": "Alex", "email": "normal@example.com",
@@ -558,6 +565,10 @@ class AuthTests(unittest.TestCase):
             "id": queue_id, "subject": "再测", "body": "正文",
             "confirmation": "wrong",
         }, admin)[0], 400)
+        self.assertEqual(self.request("POST", "/api/email-queue/test-resend", {
+            "id": queue_id, "subject": "再测", "body": "正文",
+            "confirmation": f"RESEND TEST {queue_id}", "expected_batch_id": "wrong-batch",
+        }, admin)[0], 400)
 
         with patch.dict("os.environ", {"MAIL_CONFIG_KEY": Fernet.generate_key().decode()}), patch(
             "web.server.send_mail_batch", return_value=["new-provider-id"]
@@ -569,10 +580,10 @@ class AuthTests(unittest.TestCase):
             })
             status, result, _ = self.request("POST", "/api/email-queue/test-resend", {
                 "id": queue_id, "subject": "Aibubu测试重发", "body": "这是一封测试邮件。",
-                "confirmation": f"RESEND TEST {queue_id}",
+                "confirmation": f"RESEND TEST {queue_id}", "expected_batch_id": stale_batch,
             }, admin)
-        self.assertEqual((status, result["sent"], result["provider_message_id"]),
-                         (200, 1, "new-provider-id"))
+        self.assertEqual((status, result.get("sent"), result.get("provider_message_id")),
+                         (200, 1, "new-provider-id"), result)
         self.assertEqual(send.call_count, 1)
         history = queue.history()
         self.assertEqual(len([row for row in history if row["email"] == "wmengmeng299@gmail.com"]), 2)

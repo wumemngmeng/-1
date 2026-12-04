@@ -4813,7 +4813,9 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
                 settings = queue.settings(private=True, sender_id=sender_id)
                 if not settings["configured"]:
                     raise ValueError("邮件服务尚未配置，请联系管理员")
-                batch, row = queue.claim_test_resend(queue_id, owner)
+                batch, row = queue.claim_test_resend(
+                    queue_id, owner, expected_batch_id=data.get("expected_batch_id")
+                )
                 message = {
                     **row,
                     "subject": render_email_template(subject, row),
