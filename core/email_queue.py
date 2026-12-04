@@ -783,7 +783,7 @@ class EmailQueue:
             conn.close()
         return batch
 
-    def claim_test_resend(self, queue_id, owner=None):
+    def claim_test_resend(self, queue_id, owner=None, expected_batch_id=None):
         """Claim one previously sent, clearly labeled test recipient for an admin resend."""
         rows = {row["id"]: row for row in self.rows(owner)}
         row = rows.get(queue_id)
@@ -792,17 +792,49 @@ class EmailQueue:
         label = f'{row.get("company_name", "")} {row.get("contact_name", "")}'.casefold()
         if not any(marker in label for marker in ("测试", "test")):
             raise ValueError("仅允许对明确标记为测试的联系人重发")
-        if row["status"] != "sent":
+        if row["status"] == "sent":
+            expected_batch_id = None
+        elif (
+            row["status"] == "sending"
+            and expected_batch_id
+            and str(row.get("batch_id") or "") == str(expected_batch_id)
+        ):
+            # Recover only a specifically identified, previously claimed test row
+            # with an older immutable send record, never a generic in-flight send.
+            conn = self.connection()
+            try:
+                recent_send = conn.execute(
+                    """SELECT count(*) AS total FROM mail_queue_sends
+                       WHERE queue_id=? AND created_at>=?""",
+                    (queue_id, row["updated_at"]),
+                ).fetchone()["total"]
+            finally:
+                conn.close()
+            if recent_send:
+                raise ValueError("测试邮件已有较新的发送记录，已阻止重复发送")
+        else:
             raise ValueError("测试联系人当前不是已发送状态")
         batch = str(uuid.uuid4())
         conn = self.connection()
         try:
-            conn.execute(
-                """UPDATE mail_queue SET status='sending',batch_id=?,updated_at=CURRENT_TIMESTAMP
-                WHERE id=? AND status='sent'
-                AND EXISTS (SELECT 1 FROM mail_queue_sends WHERE queue_id=?)""",
-                (batch, queue_id, queue_id),
-            )
+            if expected_batch_id is None:
+                conn.execute(
+                    """UPDATE mail_queue SET status='sending',batch_id=?,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND status='sent'
+                    AND EXISTS (SELECT 1 FROM mail_queue_sends WHERE queue_id=?)""",
+                    (batch, queue_id, queue_id),
+                )
+            else:
+                conn.execute(
+                    """UPDATE mail_queue SET status='sending',batch_id=?,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND status='sending' AND batch_id=?
+                    AND EXISTS (SELECT 1 FROM mail_queue_sends WHERE queue_id=?)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM mail_queue_sends
+                        WHERE queue_id=? AND created_at>=mail_queue.updated_at
+                    )""",
+                    (batch, queue_id, expected_batch_id, queue_id, queue_id),
+                )
             claimed = conn.execute(
                 "SELECT count(*) AS total FROM mail_queue WHERE id=? AND status='sending' AND batch_id=?",
                 (queue_id, batch),
